@@ -66,7 +66,37 @@ export const aiProperties: INodeProperties[] = [
 		displayOptions: {
 			show: {
 				resource: ['ai'],
-				operation: ['chat', 'image'],
+				operation: ['image'],
+			},
+		},
+	},
+
+	// ── AI: Model ──
+	{
+		displayName: 'Model',
+		name: 'model',
+		type: 'string',
+		default: 'gemini-3.1-flash-lite',
+		description: 'The model to use (e.g. gemini-3.1-flash-lite, gpt-4o, claude-3-5-sonnet)',
+		displayOptions: {
+			show: {
+				resource: ['ai'],
+				operation: ['chat'],
+			},
+		},
+	},
+
+	// ── AI: Conversation ID ──
+	{
+		displayName: 'Conversation ID',
+		name: 'conversationId',
+		type: 'string',
+		default: '',
+		description: 'Unique key or UUID to keep track of the chat history',
+		displayOptions: {
+			show: {
+				resource: ['ai'],
+				operation: ['chat'],
 			},
 		},
 	},
@@ -118,18 +148,152 @@ export const executeAiOperations: OperationExecutor = async function (
 
 	if (operation === 'chat') {
 		const message = this.getNodeParameter('aiMessage', itemIndex) as string;
-		const provider = this.getNodeParameter('provider', itemIndex) as string;
+		const model = this.getNodeParameter('model', itemIndex) as string;
+		const conversationId = this.getNodeParameter('conversationId', itemIndex) as string;
+		const apiKey = credentials.apiKey as string;
 
-		const options: RequestOptions = {
-			method: 'POST',
-			url: `${baseUrl}/api/ai/chat`,
-			body: { message, provider },
+		const payload = {
+			messages: [
+				{
+					role: 'user',
+					content: message,
+				},
+			],
+			conversationId: conversationId || undefined,
+			model: model || undefined,
+			tools: [],
+			data: {},
 		};
-		responseData = (await this.helpers.httpRequestWithAuthentication.call(
-			this,
-			'honoWaApi',
-			options,
-		)) as IDataObject;
+
+		const response = await fetch(`${baseUrl}/api/ai/chat`, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-API-Key': apiKey,
+			},
+			body: JSON.stringify(payload),
+		});
+
+		if (!response.ok) {
+			const errorText = await response.text();
+			throw new NodeOperationError(
+				this.getNode(),
+				`API Request failed with status ${response.status}: ${errorText}`,
+				{ itemIndex },
+			);
+		}
+
+		if (!response.body) {
+			throw new NodeOperationError(
+				this.getNode(),
+				'Response body is empty',
+				{ itemIndex },
+			);
+		}
+
+		let fullText = '';
+		let responseConversationId = '';
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder('utf-8');
+		let buffer = '';
+
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			buffer += decoder.decode(value, { stream: true });
+			const lines = buffer.split('\n');
+			buffer = lines.pop() || '';
+
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (!trimmed) continue;
+
+				if (trimmed.startsWith('data:')) {
+					const dataStr = trimmed.slice(5).trim();
+					if (dataStr === '[DONE]') {
+						continue;
+					}
+					try {
+						const parsed = JSON.parse(dataStr);
+						if (parsed.text) {
+							fullText += parsed.text;
+						} else if (parsed.response) {
+							fullText += parsed.response;
+						} else if (parsed.content) {
+							fullText += parsed.content;
+						} else if (parsed.choices?.[0]?.delta?.content) {
+							fullText += parsed.choices[0].delta.content;
+						} else if (typeof parsed === 'string') {
+							fullText += parsed;
+						}
+						if (parsed.conversationId) {
+							responseConversationId = parsed.conversationId;
+						}
+					} catch {
+						fullText += dataStr;
+					}
+				} else if (trimmed.startsWith('0:')) {
+					const dataStr = trimmed.slice(2).trim();
+					try {
+						const parsed = JSON.parse(dataStr);
+						if (typeof parsed === 'string') {
+							fullText += parsed;
+						} else {
+							fullText += dataStr;
+						}
+					} catch {
+						fullText += dataStr;
+					}
+				}
+			}
+		}
+
+		if (buffer) {
+			const trimmed = buffer.trim();
+			if (trimmed.startsWith('data:')) {
+				const dataStr = trimmed.slice(5).trim();
+				if (dataStr !== '[DONE]') {
+					try {
+						const parsed = JSON.parse(dataStr);
+						if (parsed.text) {
+							fullText += parsed.text;
+						} else if (parsed.response) {
+							fullText += parsed.response;
+						} else if (parsed.content) {
+							fullText += parsed.content;
+						} else if (parsed.choices?.[0]?.delta?.content) {
+							fullText += parsed.choices[0].delta.content;
+						} else if (typeof parsed === 'string') {
+							fullText += parsed;
+						}
+						if (parsed.conversationId) {
+							responseConversationId = parsed.conversationId;
+						}
+					} catch {
+						fullText += dataStr;
+					}
+				}
+			} else if (trimmed.startsWith('0:')) {
+				const dataStr = trimmed.slice(2).trim();
+				try {
+					const parsed = JSON.parse(dataStr);
+					if (typeof parsed === 'string') {
+						fullText += parsed;
+					} else {
+						fullText += dataStr;
+					}
+				} catch {
+					fullText += dataStr;
+				}
+			}
+		}
+
+		responseData = {
+			text: fullText,
+			conversationId: responseConversationId || conversationId,
+		};
 	} else if (operation === 'image') {
 		const prompt = this.getNodeParameter('prompt', itemIndex) as string;
 		const provider = this.getNodeParameter('provider', itemIndex) as string;
