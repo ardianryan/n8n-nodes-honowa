@@ -68,3 +68,6 @@ Use Operation: **Send Bulk**. Enter a comma-separated list of phone numbers. By 
 <div align="center">
   Developed with ❤️ by <a href="https://github.com/ardianryan">Ryan Ardian</a>
 </div>
+
+
+<!-- Security scan triggered at 2026-09-04 13:02:49 -->
